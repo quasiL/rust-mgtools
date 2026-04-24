@@ -1,3 +1,7 @@
 [storage]
 backend = "sqlite"
 sqlite_path = "./mgtools.db"
+
+[etcd]
+endpoint = "http://localhost:2379"
+prefix = "/cron"

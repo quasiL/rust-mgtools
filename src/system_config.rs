@@ -26,7 +26,8 @@ pub enum StorageBackend {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct EtcdConfig {
-    pub endpoints: Vec<String>,
+    //pub endpoints: Vec<String>,
+    pub endpoint: String,
     pub prefix: String,
 }
 
@@ -66,7 +67,7 @@ impl SystemConfig {
             }
             StorageBackend::Etcd => match &self.etcd {
                 None => return Err(eyre!("[etcd] section is required when backend = \"etcd\"")),
-                Some(etcd) if etcd.endpoints.is_empty() => {
+                Some(etcd) if etcd.endpoint.is_empty() => {
                     return Err(eyre!("etcd.endpoints must not be empty"));
                 }
                 _ => {}

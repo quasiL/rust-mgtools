@@ -149,6 +149,10 @@ impl Component for CronJobs {
 
     fn update(&mut self, action: Action) -> color_eyre::Result<Option<Action>> {
         match action {
+            Action::NavigateTo(Screen::CronJobs) => {
+                self.send(Action::LoadCronJobs);
+                Ok(None)
+            }
             Action::LoadCronJobs => {
                 let storage = Arc::clone(&self.storage);
                 let tx = self.action_tx.clone().unwrap();

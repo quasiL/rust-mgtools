@@ -28,14 +28,24 @@ pub async fn create(config: &SystemConfig) -> Result<Box<dyn Storage>> {
                 .unwrap_or("/var/lib/mgtools/mgtools.db");
             Ok(Box::new(sqlite::SqliteStorage::new(path).await?) as Box<dyn Storage>)
         }
+        // StorageBackend::Etcd => {
+        //     let etcd = config
+        //         .etcd
+        //         .as_ref()
+        //         .ok_or_else(|| color_eyre::eyre::eyre!("[etcd] section missing in config"))?;
+        //     let endpoints: Vec<&str> = etcd.endpoints.iter().map(|s| s.as_str()).collect();
+        //     Ok(
+        //         Box::new(etcd::EtcdStorage::new(&endpoints, &etcd.prefix).await?)
+        //             as Box<dyn Storage>,
+        //     )
+        // }
         StorageBackend::Etcd => {
             let etcd = config
                 .etcd
                 .as_ref()
                 .ok_or_else(|| color_eyre::eyre::eyre!("[etcd] section missing in config"))?;
-            let endpoints: Vec<&str> = etcd.endpoints.iter().map(|s| s.as_str()).collect();
             Ok(
-                Box::new(etcd::EtcdStorage::new(&endpoints, &etcd.prefix).await?)
+                Box::new(etcd::EtcdStorage::new(&etcd.endpoint, &etcd.prefix).await?)
                     as Box<dyn Storage>,
             )
         }

@@ -1,169 +1,204 @@
 use async_trait::async_trait;
 use color_eyre::Result;
-use etcd_client::{Client, DeleteOptions, GetOptions};
+use std::collections::HashMap;
+use tokio::process::Command;
 
-use super::Storage;
 use crate::models::CronJob;
+use crate::storage::Storage;
 
 pub struct EtcdStorage {
-    client: Client,
     prefix: String,
 }
 
 impl EtcdStorage {
-    pub async fn new(endpoints: &[&str], prefix: &str) -> Result<Self> {
-        let client = Client::connect(endpoints, None).await?;
+    pub async fn new(_endpoint: &str, prefix: &str) -> Result<Self> {
+        // verify etcdctl works
+        Command::new("etcdctl").arg("ls").arg("/").output().await?;
+        tracing::info!("etcdctl available, using prefix '{}'", prefix);
         Ok(Self {
-            client,
             prefix: prefix.to_string(),
         })
     }
 
-    fn key(&self, path: &str) -> String {
-        format!("{}/cron/{}", self.prefix, path)
+    async fn etcd_get(&self, key: &str) -> Result<Option<String>> {
+        let out = Command::new("etcdctl").arg("get").arg(key).output().await?;
+        if out.status.success() {
+            Ok(Some(
+                String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            ))
+        } else {
+            Ok(None)
+        }
     }
 
-    async fn etcd_get(&mut self, path: &str) -> Result<Option<String>> {
-        let resp = self.client.get(self.key(path), None).await?;
-        Ok(resp
-            .kvs()
-            .first()
-            .map(|kv| kv.value_str().unwrap_or("").to_string()))
-    }
-
-    async fn etcd_set(&mut self, path: &str, value: &str) -> Result<()> {
-        self.client.put(self.key(path), value, None).await?;
+    async fn etcd_set(&self, key: &str, value: &str) -> Result<()> {
+        Command::new("etcdctl")
+            .arg("set")
+            .arg(key)
+            .arg(value)
+            .output()
+            .await?;
         Ok(())
+    }
+
+    async fn etcd_rm(&self, key: &str, recursive: bool) -> Result<()> {
+        let mut cmd = Command::new("etcdctl");
+        cmd.arg("rm");
+        if recursive {
+            cmd.arg("--recursive");
+        }
+        cmd.arg(key).output().await?;
+        Ok(())
+    }
+
+    async fn etcd_ls_recursive(&self, path: &str) -> Result<Vec<(String, String)>> {
+        let script = format!(
+            r#"for k in $(etcdctl ls --recursive -p {path} | grep -v '/$'); do
+             v=$(etcdctl get "$k")
+             echo "$k=$v"
+           done"#,
+            path = path
+        );
+
+        let out = Command::new("sh").arg("-c").arg(&script).output().await?;
+
+        let mut results = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                results.push((key.to_string(), value.to_string()));
+            }
+        }
+        Ok(results)
     }
 }
 
 #[async_trait]
 impl Storage for EtcdStorage {
-    // Mirrors: etcdctl ls "/cron" | sed 's#.*/##'
     async fn list_cron_jobs(&mut self) -> Result<Vec<CronJob>> {
-        // Fetch all keys under /cron/ with prefix option
-        let prefix = format!("{}/cron/", self.prefix);
-        let opts = GetOptions::new().with_prefix();
-        let resp = self.client.get(prefix.clone(), Some(opts)).await?;
+        let entries = self.etcd_ls_recursive(&self.prefix).await?;
 
-        // Collect unique IDs — same as bash's `etcdctl ls /cron | sed 's#.*/##'`
-        // Keys look like: /cron/1/name, /cron/1/command, /cron/2/name ...
-        let mut ids: Vec<i64> = resp
-            .kvs()
-            .iter()
-            .filter_map(|kv| {
-                let key = kv.key_str().ok()?;
-                // Strip prefix, split "/cron/{id}/field" → take id segment
-                let stripped = key.strip_prefix(&prefix)?;
-                let id_str = stripped.split('/').next()?;
-                id_str.parse::<i64>().ok()
-            })
-            .collect::<std::collections::HashSet<_>>() // deduplicate
-            .into_iter()
-            .collect();
-
-        ids.sort();
-
-        // For each ID, fetch all fields — mirrors etcdget calls in bash menu
-        let mut jobs = Vec::new();
-        for id in ids {
-            if let Some(job) = self.get_cron_job(id).await? {
-                jobs.push(job);
+        let mut jobs: HashMap<i64, HashMap<String, String>> = HashMap::new();
+        for (key, value) in entries {
+            // key: /cron/1/name
+            let parts: Vec<&str> = key.trim_start_matches('/').split('/').collect();
+            if parts.len() == 3 {
+                if let Ok(id) = parts[1].parse::<i64>() {
+                    jobs.entry(id)
+                        .or_default()
+                        .insert(parts[2].to_string(), value);
+                }
             }
         }
 
-        Ok(jobs)
+        let mut result: Vec<CronJob> = jobs
+            .into_iter()
+            .map(|(id, fields)| CronJob {
+                id,
+                name: fields.get("name").cloned().unwrap_or_default(),
+                command: fields.get("command").cloned().unwrap_or_default(),
+                min: fields.get("min").cloned().unwrap_or_else(|| "*".into()),
+                hour: fields.get("hour").cloned().unwrap_or_else(|| "*".into()),
+                dom: fields.get("dom").cloned().unwrap_or_else(|| "*".into()),
+                mon: fields.get("mon").cloned().unwrap_or_else(|| "*".into()),
+                dow: fields.get("dow").cloned().unwrap_or_else(|| "*".into()),
+                enabled: fields.get("enabled").map(|v| v == "1").unwrap_or(false),
+                mailto: fields.get("mailto").cloned(),
+            })
+            .collect();
+
+        result.sort_by_key(|j| j.id);
+        Ok(result)
     }
 
-    // Mirrors: etcdctl get /cron/$number/name etc.
     async fn get_cron_job(&mut self, id: i64) -> Result<Option<CronJob>> {
-        // If name doesn't exist, this ID doesn't exist
-        let name = match self.etcd_get(&format!("{}/name", id)).await? {
-            Some(v) if !v.is_empty() => v,
-            _ => return Ok(None),
-        };
-
+        let base = format!("{}/{}", self.prefix, id);
+        let name = self.etcd_get(&format!("{}/name", base)).await?;
+        if name.is_none() {
+            return Ok(None);
+        }
         Ok(Some(CronJob {
             id,
-            name,
+            name: name.unwrap_or_default(),
             command: self
-                .etcd_get(&format!("{}/command", id))
+                .etcd_get(&format!("{}/command", base))
                 .await?
                 .unwrap_or_default(),
-            enabled: self
-                .etcd_get(&format!("{}/enabled", id))
-                .await?
-                .map(|v| v == "1")
-                .unwrap_or(false),
             min: self
-                .etcd_get(&format!("{}/min", id))
+                .etcd_get(&format!("{}/min", base))
                 .await?
                 .unwrap_or_else(|| "*".into()),
             hour: self
-                .etcd_get(&format!("{}/hour", id))
+                .etcd_get(&format!("{}/hour", base))
                 .await?
                 .unwrap_or_else(|| "*".into()),
             dom: self
-                .etcd_get(&format!("{}/dom", id))
+                .etcd_get(&format!("{}/dom", base))
                 .await?
                 .unwrap_or_else(|| "*".into()),
             mon: self
-                .etcd_get(&format!("{}/mon", id))
+                .etcd_get(&format!("{}/mon", base))
                 .await?
                 .unwrap_or_else(|| "*".into()),
             dow: self
-                .etcd_get(&format!("{}/dow", id))
+                .etcd_get(&format!("{}/dow", base))
                 .await?
                 .unwrap_or_else(|| "*".into()),
-            mailto: self
-                .etcd_get(&format!("{}/mailto", id))
+            enabled: self
+                .etcd_get(&format!("{}/enabled", base))
                 .await?
-                .filter(|v| !v.is_empty()),
+                .map(|v| v == "1")
+                .unwrap_or(false),
+            mailto: self.etcd_get(&format!("{}/mailto", base)).await?,
         }))
     }
 
-    // Mirrors: etcdset "$NEXTNUM/name" etc. in cronjob_menu "new" branch
     async fn save_cron_job(&mut self, job: &CronJob) -> Result<()> {
-        let id = job.id;
-        // Replaces spaces with escaped spaces like bash's sed 's/\\ /_/g' in reverse
-        self.etcd_set(&format!("{}/name", id), &job.name).await?;
-        self.etcd_set(&format!("{}/command", id), &job.command)
+        let base = format!("{}/{}", self.prefix, job.id);
+        self.etcd_set(&format!("{}/name", base), &job.name).await?;
+        self.etcd_set(&format!("{}/command", base), &job.command)
             .await?;
+        self.etcd_set(&format!("{}/min", base), &job.min).await?;
+        self.etcd_set(&format!("{}/hour", base), &job.hour).await?;
+        self.etcd_set(&format!("{}/dom", base), &job.dom).await?;
+        self.etcd_set(&format!("{}/mon", base), &job.mon).await?;
+        self.etcd_set(&format!("{}/dow", base), &job.dow).await?;
         self.etcd_set(
-            &format!("{}/enabled", id),
+            &format!("{}/enabled", base),
             if job.enabled { "1" } else { "0" },
         )
         .await?;
-        self.etcd_set(&format!("{}/min", id), &job.min).await?;
-        self.etcd_set(&format!("{}/hour", id), &job.hour).await?;
-        self.etcd_set(&format!("{}/dom", id), &job.dom).await?;
-        self.etcd_set(&format!("{}/mon", id), &job.mon).await?;
-        self.etcd_set(&format!("{}/dow", id), &job.dow).await?;
         if let Some(mailto) = &job.mailto {
-            self.etcd_set(&format!("{}/mailto", id), mailto).await?;
+            self.etcd_set(&format!("{}/mailto", base), mailto).await?;
         }
         Ok(())
     }
 
-    // Mirrors: NEXTNUM=$(( $(etcdctl ls "/cron" | sort -nr | head -n1) + 1 ))
-    async fn next_cron_id(&mut self) -> Result<i64> {
-        let jobs = self.list_cron_jobs().await?;
-        let max = jobs.iter().map(|j| j.id).max().unwrap_or(0);
-        Ok(max + 1)
-    }
-
-    // Mirrors: etcdctl rm -r /$APP/$CRONNUM
     async fn delete_cron_job(&mut self, id: i64) -> Result<()> {
-        let prefix = format!("{}/cron/{}/", self.prefix, id);
-        let opts = DeleteOptions::new().with_prefix();
-        self.client.delete(prefix, Some(opts)).await?;
-        Ok(())
+        self.etcd_rm(&format!("{}/{}", self.prefix, id), true).await
     }
 
-    // Mirrors: etcdset "$CRONNUM/enabled" $NEWSTATUS
     async fn set_cron_enabled(&mut self, id: i64, enabled: bool) -> Result<()> {
-        self.etcd_set(&format!("{}/enabled", id), if enabled { "1" } else { "0" })
-            .await?;
-        Ok(())
+        self.etcd_set(
+            &format!("{}/{}/enabled", self.prefix, id),
+            if enabled { "1" } else { "0" },
+        )
+        .await
+    }
+
+    async fn next_cron_id(&mut self) -> Result<i64> {
+        let entries = self.etcd_ls_recursive(&self.prefix).await?;
+        let max_id = entries
+            .iter()
+            .filter_map(|(key, _)| {
+                let parts: Vec<&str> = key.trim_start_matches('/').split('/').collect();
+                if parts.len() == 3 {
+                    parts[1].parse::<i64>().ok()
+                } else {
+                    None
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        Ok(max_id + 1)
     }
 }
