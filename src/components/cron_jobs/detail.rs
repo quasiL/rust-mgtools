@@ -6,13 +6,13 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Paragraph},
 };
 
-use super::CronJob;
+use crate::models::CronJob;
 
 pub struct DetailPopup;
 
 impl DetailPopup {
     pub fn draw(frame: &mut Frame, area: Rect, job: &CronJob) {
-        let popup_area = centered_rect(60, 40, area);
+        let popup_area = centered_rect(60, 70, area);
 
         frame.render_widget(Clear, popup_area);
 
@@ -20,17 +20,33 @@ impl DetailPopup {
             Line::from(""),
             Line::from(vec![
                 Span::styled(
-                    "  Schedule:    ",
+                    "  Name:     ",
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(job.schedule.clone(), Style::default().fg(Color::White)),
+                Span::styled(job.name.clone(), Style::default().fg(Color::White)),
             ]),
             Line::from(""),
             Line::from(vec![
                 Span::styled(
-                    "  Command:     ",
+                    "  Schedule: ",
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        "{} {} {} {} {}",
+                        job.min, job.hour, job.dom, job.mon, job.dow
+                    ),
+                    Style::default().fg(Color::White),
+                ),
+            ]),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(
+                    "  Command:  ",
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
@@ -40,12 +56,32 @@ impl DetailPopup {
             Line::from(""),
             Line::from(vec![
                 Span::styled(
-                    "  Description: ",
+                    "  Enabled:  ",
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(job.description.clone(), Style::default().fg(Color::White)),
+                Span::styled(
+                    if job.enabled { "Yes" } else { "No" }.to_string(),
+                    if job.enabled {
+                        Style::default().fg(Color::Green)
+                    } else {
+                        Style::default().fg(Color::Red)
+                    },
+                ),
+            ]),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(
+                    "  Mailto:   ",
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    job.mailto.clone().unwrap_or_else(|| "—".into()),
+                    Style::default().fg(Color::White),
+                ),
             ]),
             Line::from(""),
             Line::from(""),

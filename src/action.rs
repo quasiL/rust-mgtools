@@ -1,3 +1,4 @@
+use crate::models::CronJob;
 use serde::{Deserialize, Serialize};
 use strum::Display;
 
@@ -14,6 +15,9 @@ pub enum Action {
     Help,
     NavigateTo(Screen),
     NavigateBack,
+    LoadCronJobs,
+    CronJobsLoaded(Vec<CronJob>),
+    SaveCronJob(CronJob),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Display, Serialize, Deserialize, Copy)]

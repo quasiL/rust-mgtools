@@ -40,6 +40,10 @@ tokio-util = "0.7.12"
 tracing = "0.1.40"
 tracing-error = "0.2.0"
 tracing-subscriber = { version = "0.3.18", features = ["env-filter", "serde"] }
+async-trait = "0.1"
+toml = "0.8"
+etcd-client = "0.16"
+sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio-rustls", "macros"]}
 
 [build-dependencies]
 anyhow = "1.0.90"

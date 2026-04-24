@@ -1,6 +1,8 @@
 use crossterm::event::KeyEvent;
 use ratatui::prelude::Rect;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
@@ -8,10 +10,14 @@ use crate::{
     action::{Action, Screen},
     components::{Component, cron_jobs::CronJobs, main_menu::MainMenu},
     config::Config,
+    storage::Storage,
+    system_config::SystemConfig,
     tui::{Event, Tui},
 };
 
 pub struct App {
+    storage: Arc<Mutex<Box<dyn Storage>>>,
+    system_config: SystemConfig,
     config: Config,
     tick_rate: f64,
     frame_rate: f64,
@@ -33,12 +39,22 @@ pub enum Mode {
 }
 
 impl App {
-    pub fn new(tick_rate: f64, frame_rate: f64) -> color_eyre::Result<Self> {
+    pub fn new(
+        tick_rate: f64,
+        frame_rate: f64,
+        system_config: SystemConfig,
+        storage: Arc<Mutex<Box<dyn Storage>>>,
+    ) -> color_eyre::Result<Self> {
         let (action_tx, action_rx) = mpsc::unbounded_channel();
         Ok(Self {
+            components: vec![
+                Box::new(MainMenu::new()),
+                Box::new(CronJobs::new(system_config.clone(), Arc::clone(&storage))),
+            ],
+            system_config,
+            storage,
             tick_rate,
             frame_rate,
-            components: vec![Box::new(MainMenu::new()), Box::new(CronJobs::new())],
             should_quit: false,
             should_suspend: false,
             config: Config::new()?,
